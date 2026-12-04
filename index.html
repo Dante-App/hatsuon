@@ -45,7 +45,7 @@
 
 <script src="https://www.youtube.com/iframe_api"></script>
 <script>
-const hatsuon.sgqa1837ngqxadj.workers.dev/ = 'https://xxxx.ユーザー名.workers.dev'; // ← 自分のWorkerのURLに書き換える
+const WORKER_URL = 'https://hatsuon-api.sgqa1837ngqxadj.workers.dev/';
 
 // 例文は {text, videoId?, start?, end?} の形で保存(前の文字列だけの形式も読み込める)
 let sentences = JSON.parse(localStorage.getItem('sentences') || '[]')
@@ -78,7 +78,7 @@ async function loadVideo() {
   if (playerReady) player.cueVideoById(id);
   status.textContent = '字幕を読み込み中…';
   try {
-    const res = await fetch(`${hatsuon.sgqa1837ngqxadj.workers.dev/}/?v=${id}`);
+    const res = await fetch(`${WORKER_URL}/?v=${id}`);
     const data = await res.json();
     if (data.error) { status.textContent = 'エラー: ' + data.error; return; }
     captionLines = data.lines;
