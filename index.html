@@ -12,10 +12,11 @@
   button { font-size: 16px; padding: 10px 14px; margin: 4px 4px 0 0; border: none; border-radius: 8px; background: #3b6ef5; color: #fff; }
   button.rec { background: #e5484d; } button.sub { background: #888; }
   .sentence { font-size: 18px; margin-bottom: 6px; }
-  .src { font-size: 12px; color: #888; }
+  .src { font-size: 12px; color: #888; margin-top: 4px; }
+  .step { font-size: 14px; font-weight: bold; margin: 12px 0 4px; }
   .result { margin-top: 8px; font-size: 16px; }
   .ng { color: #e5484d; font-weight: bold; text-decoration: underline; } .ok { color: #1a9a4a; }
-  #player { width: 100%; aspect-ratio: 16/9; }
+  #player { width: 100%; aspect-ratio: 16/9; margin-top: 8px; }
   #captions { max-height: 45vh; overflow-y: auto; margin-top: 8px; }
   .line { padding: 8px; border-bottom: 1px solid #eee; font-size: 16px; }
   .line.sel { background: #dce6ff; }
@@ -27,10 +28,15 @@
 
 <div class="card">
   <h2>YouTubeから登録</h2>
+  <div class="step">1. 動画のURLを貼って読み込む</div>
   <input id="ytUrl" placeholder="YouTubeのURLを貼り付け">
-  <button onclick="loadVideo()">読み込む</button>
+  <button onclick="loadVideo()">動画を読み込む</button>
   <div id="player"></div>
+  <div class="step">2. 文字起こしを貼り付ける</div>
+  <textarea id="transcript" rows="5" placeholder="YouTubeの「文字起こしを表示」からコピーした文章を貼り付け(0:12 のような時間付き)"></textarea>
+  <button onclick="loadTranscript()">字幕にする</button>
   <div id="ytStatus" class="src"></div>
+  <div class="step">3. 行をタップで選んで登録</div>
   <div id="captions"></div>
   <button onclick="registerSelected()">選択した行を登録</button>
 </div>
@@ -45,9 +51,7 @@
 
 <script src="https://www.youtube.com/iframe_api"></script>
 <script>
-const WORKER_URL = 'https://hatsuon-api.sgqa1837ngqxadj.workers.dev/';
-
-// 例文は {text, videoId?, start?, end?} の形で保存(前の文字列だけの形式も読み込める)
+// 例文は {text, videoId?, start?, end?} の形で保存(前の形式も読み込める)
 let sentences = JSON.parse(localStorage.getItem('sentences') || '[]')
   .map(s => typeof s === 'string' ? { text: s } : s);
 const recordings = {};
@@ -66,28 +70,62 @@ function onYouTubeIframeAPIReady() {
 }
 
 function getVideoId(url) {
-  const m = url.match(/(?:v=|youtu\.be\/|shorts\/|embed\/)([\w-]{11})/);
+  const m = url.match(/(?:v=|youtu\.be\/|shorts\/|embed\/|live\/)([\w-]{11})/);
   return m ? m[1] : (/^[\w-]{11}$/.test(url) ? url : null);
 }
 
-async function loadVideo() {
+function loadVideo() {
   const id = getVideoId(document.getElementById('ytUrl').value.trim());
-  const status = document.getElementById('ytStatus');
   if (!id) { alert('URLが正しくありません'); return; }
+  if (!playerReady) { alert('プレイヤーの準備中です。数秒待ってからもう一度押してください'); return; }
   currentVideoId = id;
-  if (playerReady) player.cueVideoById(id);
-  status.textContent = '字幕を読み込み中…';
-  try {
-    const res = await fetch(`${WORKER_URL}/?v=${id}`);
-    const data = await res.json();
-    if (data.error) { status.textContent = 'エラー: ' + data.error; return; }
-    captionLines = data.lines;
-    selected.clear();
-    status.textContent = `${data.title}(${captionLines.length}行)行をタップで選択、続けて複数選ぶと1文にまとまります`;
-    renderCaptions();
-  } catch (e) {
-    status.textContent = '読み込みに失敗しました: ' + e;
+  player.cueVideoById(id);
+  document.getElementById('ytStatus').textContent = '動画を読み込みました。次に文字起こしを貼り付けてください。';
+}
+
+// ---- 貼り付けた文字起こしを、時間付きの行に分ける ----
+// 「0:12 文章」(1行)と「0:12」改行「文章」(2行)のどちらの形でも読める
+function parseTranscript(raw) {
+  const timeRe = /^((?:\d{1,2}:)?\d{1,2}:\d{2})\s*(.*)$/;
+  const toSec = t => t.split(':').reduce((a, b) => a * 60 + Number(b), 0);
+  // 「2 seconds」「1 minute, 5 seconds」のような読み上げ用の行は捨てる
+  const durationRe = /^\d+\s*(seconds?|minutes?|hours?|秒|分|時間)([,、\s]*\d+\s*(seconds?|minutes?|秒|分))*$/i;
+  const lines = [];
+  let cur = null;
+  for (let l of raw.split(/\r?\n/)) {
+    l = l.trim();
+    if (!l || durationRe.test(l)) continue;
+    const m = l.match(timeRe);
+    if (m) {
+      if (cur && cur.text) lines.push(cur);
+      cur = { start: toSec(m[1]), text: m[2].trim() };
+    } else if (cur) {
+      cur.text = (cur.text + ' ' + l).trim();
+    } else {
+      lines.push({ start: null, text: l }); // 時間のない文章
+    }
   }
+  if (cur && cur.text) lines.push(cur);
+  // 終わりの時間 = 次の行の始まり(最後の行は5秒後)
+  lines.forEach((l, i) => {
+    if (l.start === null) { l.end = null; return; }
+    const next = lines.slice(i + 1).find(n => n.start !== null);
+    l.end = next ? next.start : l.start + 5;
+  });
+  return lines;
+}
+
+function loadTranscript() {
+  const raw = document.getElementById('transcript').value;
+  if (!raw.trim()) { alert('文字起こしを貼り付けてください'); return; }
+  captionLines = parseTranscript(raw);
+  selected.clear();
+  const timed = captionLines.filter(l => l.start !== null).length;
+  let msg = `${captionLines.length}行を読み込みました。行をタップで選択、続けて複数選ぶと1文にまとまります。`;
+  if (!timed) msg += '(時間が付いていないので、お手本は合成音声になります)';
+  else if (!currentVideoId) msg += '(動画をまだ読み込んでいないので、先に手順1をしてください)';
+  document.getElementById('ytStatus').textContent = msg;
+  renderCaptions();
 }
 
 function renderCaptions() {
@@ -96,11 +134,11 @@ function renderCaptions() {
   captionLines.forEach((l, i) => {
     const d = document.createElement('div');
     d.className = 'line' + (selected.has(i) ? ' sel' : '');
-    d.innerHTML = `<span class="time">${fmt(l.start)}</span>${escapeHtml(l.text)}`;
+    d.innerHTML = (l.start !== null ? `<span class="time">${fmt(l.start)}</span>` : '') + escapeHtml(l.text);
     d.onclick = () => {
       selected.has(i) ? selected.delete(i) : selected.add(i);
       d.classList.toggle('sel');
-      playSegment(currentVideoId, l.start, l.end); // タップした行を試し聞き
+      if (currentVideoId && l.start !== null) playSegment(currentVideoId, l.start, l.end); // 試し聞き
     };
     box.appendChild(d);
   });
@@ -109,12 +147,12 @@ function renderCaptions() {
 function registerSelected() {
   if (!selected.size) { alert('行を選んでください'); return; }
   const idx = [...selected].sort((a, b) => a - b);
-  sentences.push({
-    text: idx.map(i => captionLines[i].text).join(' '),
-    videoId: currentVideoId,
-    start: captionLines[idx[0]].start,
-    end: captionLines[idx[idx.length - 1]].end
-  });
+  const first = captionLines[idx[0]], last = captionLines[idx[idx.length - 1]];
+  const s = { text: idx.map(i => captionLines[i].text).join(' ') };
+  if (currentVideoId && first.start !== null && last.end !== null) {
+    s.videoId = currentVideoId; s.start = first.start; s.end = last.end;
+  }
+  sentences.push(s);
   save();
   selected.clear();
   renderCaptions();
